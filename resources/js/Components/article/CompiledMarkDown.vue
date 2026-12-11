@@ -17,6 +17,36 @@ marked.setOptions({
     breaks: true,
     gfm: true,
 });
+
+// marked が出力する HTML のうち表示を許可するもの
+const sanitizeOptions = {
+    allowedTags: sanitizeHtml.defaults.allowedTags.concat([
+        "img",
+        "del",
+        "input",
+        "h1",
+        "h2",
+    ]),
+    allowedAttributes: {
+        ...sanitizeHtml.defaults.allowedAttributes,
+        a: ["href", "name", "target", "title"],
+        img: ["src", "alt", "title"],
+        h1: ["id"],
+        h2: ["id"],
+        h3: ["id"],
+        h4: ["id"],
+        h5: ["id"],
+        h6: ["id"],
+        th: ["align"],
+        td: ["align"],
+        input: ["type", "checked", "disabled"],
+        code: ["class"],
+    },
+};
+
+const countNewlines = (str) => (str.match(/\n/g) || []).length;
+const trailingNewlines = (raw = "") => countNewlines(raw.match(/\s*$/)[0]);
+
 export default {
     data() {
         return {
@@ -25,50 +55,46 @@ export default {
     },
     methods: {
         compileMarkDown(originalMarkDown = "") {
-            // 無毒化
-            const sanitized = sanitizeHtml(originalMarkDown, {
-                enforceHtmlBoundary: true,
+            const tokens = this.insertBlankLines(marked.lexer(originalMarkDown));
+
+            // liタグ内にpタグが出力されて表示が崩れるので､リストは常に詰めて表示する
+            marked.walkTokens(tokens, (token) => {
+                if (token.type === "list") {
+                    token.loose = false;
+                    token.items.forEach((item) => (item.loose = false));
+                }
             });
-            const beforeCompiled = this.replaceMarkDownBefore(sanitized);
-            const compiled = marked(beforeCompiled);
-            // return 先が変わってしまったから変数に入れるしかない
-            this.body = this.replaceMarkDownAfter(compiled);
+
+            // 変換後の HTML を無毒化する
+            // (変換前にかけるとコード内の <script> などが消えてしまう)
+            this.body = sanitizeHtml(marked.parser(tokens), sanitizeOptions);
         },
-        // 変換前の処理
-        replaceMarkDownBefore(arg) {
-            // codeタグ内では一部特殊文字をエスケープしない
-            // gmで複数行をまたいだ(改行を無視した)検索になるはずだができてないので[\s|\S]で代用
-            arg = arg.replace(/(?<=`[\s|\S]*)&lt;(?=[\s|\S]*`)/g, "<");
-            arg = arg.replace(/(?<=`[\s|\S]*)&gt;(?=[\s|\S]*`)/g, ">");
-            arg = arg.replace(/(?<=`[\s|\S]*)&amp;(?=[\s|\S]*`)/g, "&");
-
-            // codeタグ以外では \n\n -> \n<br   />\n
-            // 連続改行を実現させるため｡
-            // markedで<br   /> -> <br>に変換される
-            // ユーザーがcodeタグ内で意図的に<br>を書いても消されないようにする
-            arg = arg.replace(/\n(?=\n)/g, "\n<br   />\n");
-
-            // codeタグでは上記の<br   />を消す
-            arg = arg.replace(/(?<=`[\s|\S]*)<br   \/>(?=[\s|\S]*`)/g, "");
-
-            // スペースを変換
-
-            // タブを変換
-
-            return arg;
-        },
-        // 変換後の処理
-        replaceMarkDownAfter(arg) {
-            // <br   />の副作用でテーブルに余計な空白行が追加される
-            // ので､それへの対処
-            arg = arg.replace(/<tr>\s*<td><br   \/><\/td>[\s|\S]*<\/tr>/g, "");
-
-            // liタグ内ではpタグを消す
-            // バグなのかたまにliタグ内にpタグで出力されて表示が崩れてしまう｡
-            arg = arg.replace(/(?<=\<li\>)<p>/g, "");
-            arg = arg.replace(/<\/p>(?=[\s|\S]*\<\/li\>)/g, "");
-
-            return arg;
+        // 連続改行を実現させるため､ブロック間の空行の数だけ <br> を入れる
+        // トークン単位で入れるのでコードブロックやテーブルの中身には影響しない
+        insertBlankLines(tokens) {
+            const result = [];
+            // 直前のブロックから続いている改行の数
+            let newlines = 0;
+            for (const token of tokens) {
+                if (token.type === "space") {
+                    newlines += countNewlines(token.raw);
+                    continue;
+                }
+                if (result.length > 0) {
+                    for (let i = 0; i < newlines - 1; i++) {
+                        result.push({
+                            type: "html",
+                            raw: "",
+                            pre: false,
+                            text: "<br>",
+                        });
+                    }
+                }
+                result.push(token);
+                newlines = trailingNewlines(token.raw);
+            }
+            result.links = tokens.links;
+            return result;
         },
     },
 };
